@@ -25,7 +25,11 @@ if [ "$(id -u)" -ne 0 ]; then
     exit 1
 fi
 
+# Avoid "could not change directory to /home/<user>: Permission denied" when running sudo -u postgres/indico
+cd /tmp
+
 PRIMARY_IP=$(ip route get 1.1.1.1 2>/dev/null | grep -oP 'src \K\S+' || hostname -I 2>/dev/null | awk '{print $1}' || echo "127.0.0.1")
+PRIMARY_IP="${PRIMARY_IP:-127.0.0.1}"
 SERVER_NAME="${SERVER_NAME:-$PRIMARY_IP}"
 INDICO_BASE_URL="${INDICO_BASE_URL:-http://$SERVER_NAME}"
 SUPPORT_EMAIL="${SUPPORT_EMAIL:-admin@example.com}"
@@ -49,10 +53,59 @@ echo "  Target Dir     : ${INDICO_DIR}"
 echo "======================================================================"
 
 echo "=== 1. Installing System Dependencies ==="
+OLD_PG_MAJOR=$(rpm -q --qf '%{VERSION}\n' postgresql-server 2>/dev/null | cut -d. -f1 || true)
+
+# On EL9 (e.g. AlmaLinux 9), default postgresql-server is 13, whereas Indico 3.3 requires >= 14.
+# Enable postgresql:16 module stream when available in AppStream.
+if LC_ALL=C dnf module list postgresql 2>/dev/null | grep -Eq '^postgresql[[:space:]]+16\b'; then
+    if [ -n "${OLD_PG_MAJOR}" ] && [ "${OLD_PG_MAJOR}" -lt 14 ]; then
+        echo "Detected installed PostgreSQL ${OLD_PG_MAJOR} (< 14 required by Indico 3.3)."
+        if systemctl is-active --quiet postgresql && \
+           sudo -u postgres psql -d indico -tAc "SELECT 1 FROM information_schema.tables WHERE table_name='alembic_version'" 2>/dev/null | grep -q 1; then
+            echo "ERROR: Existing PostgreSQL ${OLD_PG_MAJOR} cluster already contains Indico tables." >&2
+            echo "Please migrate/upgrade PostgreSQL to >= 14 manually before re-running this script." >&2
+            exit 1
+        fi
+        systemctl stop postgresql || true
+    fi
+    echo "Enabling PostgreSQL 16 module stream..."
+    dnf module -y reset postgresql >/dev/null 2>&1 || true
+    dnf module -y enable postgresql:16
+fi
+
 dnf install -y \
     postgresql-server postgresql-contrib libpq-devel \
     valkey nginx python3-devel libffi-devel libyaml-devel \
     libxslt-devel libxml2-devel pango findutils tar make pcre2-devel gcc
+
+if [ -n "${OLD_PG_MAJOR}" ] && [ "${OLD_PG_MAJOR}" -lt 14 ]; then
+    echo "Upgrading existing PostgreSQL ${OLD_PG_MAJOR} packages to PostgreSQL 16..."
+    dnf distro-sync -y --allowerasing 'postgresql*'
+fi
+
+INSTALLED_PG_MAJOR=$(rpm -q --qf '%{VERSION}\n' postgresql-server 2>/dev/null | cut -d. -f1 || true)
+if [ -n "${INSTALLED_PG_MAJOR}" ] && [ "${INSTALLED_PG_MAJOR}" -lt 14 ]; then
+    echo "ERROR: PostgreSQL ${INSTALLED_PG_MAJOR} is too old; Indico 3.3 requires PostgreSQL >= 14." >&2
+    exit 1
+fi
+
+if [ -f "/var/lib/pgsql/data/PG_VERSION" ]; then
+    DATA_PG_MAJOR=$(tr -d '[:space:]' < /var/lib/pgsql/data/PG_VERSION)
+    if [ -n "${DATA_PG_MAJOR}" ] && [ "${DATA_PG_MAJOR}" -lt 14 ]; then
+        BACKUP_DIR="/var/lib/pgsql/data.pg${DATA_PG_MAJOR}.bak.$(date +%Y%m%d%H%M%S)"
+        echo "Backing up incompatible PostgreSQL ${DATA_PG_MAJOR} data directory to ${BACKUP_DIR}..."
+        systemctl stop postgresql || true
+        mv /var/lib/pgsql/data "${BACKUP_DIR}"
+    fi
+fi
+
+if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then
+    PYTHON_BIN="python3"
+else
+    echo "Default python3 is older than 3.12; installing python3.12 for Indico 3.3..."
+    dnf install -y python3.12 python3.12-devel
+    PYTHON_BIN="python3.12"
+fi
 
 echo "=== 2. Initializing & Starting Database and Cache Services ==="
 if [ ! -d "/var/lib/pgsql/data/base" ]; then
@@ -76,21 +129,29 @@ echo "=== 4. Setting up Indico System User & Directories ==="
 if ! id -u "${INDICO_USER}" >/dev/null 2>&1; then
     useradd -rm -g "${INDICO_GROUP}" -d "${INDICO_DIR}" -s /bin/bash "${INDICO_USER}"
 fi
-usermod -a -G "${INDICO_GROUP}" "${INDICO_USER}" || true
-usermod -a -G "${INDICO_USER}" "${INDICO_GROUP}" || true
+if ! id -nG "${INDICO_USER}" | grep -qw "${INDICO_GROUP}"; then
+    usermod -a -G "${INDICO_GROUP}" "${INDICO_USER}"
+fi
 
 mkdir -p "${INDICO_DIR}"/{archive,cache,etc,log,log/nginx,tmp,web}
 chown -R "${INDICO_USER}:${INDICO_GROUP}" "${INDICO_DIR}"
 chmod 755 "${INDICO_DIR}"
 chmod 750 "${INDICO_DIR}"/{archive,cache,etc,log,tmp,web}
+chmod 2770 "${INDICO_DIR}/log/nginx"
 
 echo "=== 5. Creating Python Virtual Environment & Installing Indico ==="
+if [ -d "${INDICO_DIR}/.venv" ]; then
+    if ! "${INDICO_DIR}/.venv/bin/python" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 12) else 1)' 2>/dev/null; then
+        echo "Existing venv uses Python < 3.12; recreating with ${PYTHON_BIN}..."
+        rm -rf "${INDICO_DIR}/.venv"
+    fi
+fi
 if [ ! -d "${INDICO_DIR}/.venv" ]; then
-    sudo -u "${INDICO_USER}" python3 -m venv --upgrade-deps --prompt indico "${INDICO_DIR}/.venv"
+    sudo -u "${INDICO_USER}" "${PYTHON_BIN}" -m venv --upgrade-deps --prompt indico "${INDICO_DIR}/.venv"
 fi
 
-sudo -u "${INDICO_USER}" "${INDICO_DIR}/.venv/bin/pip install" --upgrade pip
-sudo -u "${INDICO_USER}" "${INDICO_DIR}/.venv/bin/pip install" wheel uwsgi indico
+sudo -u "${INDICO_USER}" "${INDICO_DIR}/.venv/bin/pip" install --upgrade pip
+sudo -u "${INDICO_USER}" "${INDICO_DIR}/.venv/bin/pip" install setuptools wheel uwsgi indico
 
 if [ "${ENABLE_MAILPIT}" = "true" ]; then
     if ! command -v mailpit >/dev/null 2>&1; then
