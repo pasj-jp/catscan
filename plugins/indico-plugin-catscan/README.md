@@ -43,6 +43,7 @@ In Indico:
 2. Go to **Administration** -> **Plugins**.
 3. Locate **CatScan** and click **Configure**.
 4. Adjust settings:
-   - **CatScan Internal API URL**: Internal loopback URL (e.g. `http://127.0.0.1:8001`).
+   - **CatScan Internal API URL**: Internal loopback URL (default: `http://127.0.0.1:8002`).
    - **Auto-scan on manuscript upload**: Checkbox (default: `True`).
-   - **CatScan Internal API Token**: Shared Bearer token matching `CATSCAN_INTERNAL_TOKEN` on the CatScan backend.
+   - **Initialize CatScan integration on save**: Check this once on initial setup to create the `catscan-bot` user and tokens in Indico and bind the CatScan backend automatically.
+   - **CatScan Internal API Token**: Populated automatically when initializing integration.

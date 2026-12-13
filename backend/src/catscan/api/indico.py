@@ -4,8 +4,13 @@ from typing import Optional
 from pydantic import BaseModel
 from fastapi import APIRouter, Depends, Header, Query
 
-from ..errors import AuthenticationError, CatScanError
+from ..errors import AuthenticationError
 from ..indico.client import IndicoClient
+from ..indico.integration import (
+    get_integration_config,
+    initialize_integration_config,
+    require_integration_config,
+)
 from ..indico.service import IndicoScanService
 from ..settings import get_settings
 
@@ -14,21 +19,18 @@ logger = logging.getLogger("catscan.api.indico")
 
 def verify_internal_token(authorization: Optional[str] = Header(default=None)) -> None:
     """Require Bearer token authentication for internal Indico integration routes."""
-    settings = get_settings()
-    if settings.internal_api_token:
-        if not authorization or not authorization.startswith("Bearer "):
-            raise AuthenticationError("Missing internal Bearer token.")
-        token = authorization[len("Bearer "):].strip()
-        if not hmac.compare_digest(token, settings.internal_api_token):
-            raise AuthenticationError("Invalid internal API token.", status_code=403)
-        return
+    config = require_integration_config()
+    if not authorization or not authorization.startswith("Bearer "):
+        raise AuthenticationError("Missing internal Bearer token.")
+    token = authorization[len("Bearer "):].strip()
+    if not hmac.compare_digest(token, config.internal_api_token):
+        raise AuthenticationError("Invalid internal API token.", status_code=403)
 
-    if settings.require_indico_auth:
-        raise CatScanError(
-            "Indico API endpoints require CATSCAN_INTERNAL_TOKEN to be configured.",
-            status_code=503,
-        )
 
+setup_router = APIRouter(
+    prefix="/api/indico",
+    tags=["indico"],
+)
 
 router = APIRouter(
     prefix="/api/indico",
@@ -37,20 +39,50 @@ router = APIRouter(
 )
 
 
+class SetupRequest(BaseModel):
+    indico_base_url: str
+    indico_api_token: str
+    internal_api_token: str
+
+
 class ScanRequest(BaseModel):
     post_comment: bool = True
     template: Optional[str] = None
 
 
+@setup_router.get("/setup/status")
+def get_indico_setup_status():
+    """Return whether Indico integration has already been initialized."""
+    config = get_integration_config()
+    return {"initialized": config is not None}
+
+
+@setup_router.post("/setup")
+def setup_indico_integration(body: SetupRequest):
+    """Persist initial Indico credentials using Trust On First Use (TOFU)."""
+    config = initialize_integration_config(
+        indico_base_url=body.indico_base_url,
+        indico_api_token=body.indico_api_token,
+        internal_api_token=body.internal_api_token,
+    )
+    logger.info("Initialized Indico integration for %s", config.indico_base_url)
+    return {
+        "status": "initialized",
+        "indico_base_url": config.indico_base_url,
+    }
+
+
 @router.get("/config")
 def get_indico_config():
-    """Returns the current Indico integration configuration."""
+    """Return the current Indico integration configuration summary."""
+    config = require_integration_config()
     settings = get_settings()
     return {
-        "indico_base_url": settings.indico_base_url,
+        "initialized": True,
+        "indico_base_url": config.indico_base_url,
         "catscan_base_url": settings.catscan_base_url,
-        "token_configured": bool(settings.indico_api_token),
-        "auth_required": settings.require_indico_auth or bool(settings.internal_api_token),
+        "token_configured": bool(config.indico_api_token),
+        "auth_required": True,
     }
 
 

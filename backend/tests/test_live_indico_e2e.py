@@ -11,6 +11,7 @@ import logging
 import pytest
 from catscan.settings import get_settings
 from catscan.indico.client import IndicoClient
+from catscan.indico.integration import get_integration_config
 from catscan.indico.service import IndicoScanService
 from catscan.services import reports
 
@@ -24,14 +25,15 @@ LATEX_CONTRIB_ID = int(os.environ.get("INDICO_TEST_LATEX_CONTRIB_ID", "4"))
 
 @pytest.mark.live
 @pytest.mark.skipif(
-    not os.environ.get("INDICO_API_TOKEN"),
-    reason="Live Indico integration test requires INDICO_API_TOKEN environment variable",
+    get_integration_config() is None,
+    reason="Live Indico integration test requires initialized indico-integration.json",
 )
 def test_live_indico_e2e():
     settings = get_settings()
+    integration = get_integration_config()
     print("=" * 70)
     print("CatScan <-> Indico Live End-to-End Integration Test")
-    print(f"Indico Base URL: {settings.indico_base_url}")
+    print(f"Indico Base URL: {integration.indico_base_url}")
     print(f"CatScan Web Base URL: {settings.catscan_base_url}")
     print("=" * 70)
 

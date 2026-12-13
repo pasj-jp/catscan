@@ -1,7 +1,9 @@
 import logging
 import threading
+from urllib.parse import urlparse
+
 import requests
-from flask import g
+from flask import flash, g
 from sqlalchemy import event as sa_event
 
 from indico.core import signals
@@ -14,25 +16,37 @@ from wtforms.fields import BooleanField, StringField
 from wtforms.validators import DataRequired
 
 from indico_catscan import _
+from indico_catscan.integration import CatScanSetupError, initialize_catscan_integration
 
 logger = logging.getLogger(__name__)
+
+DEFAULT_CATSCAN_API_URL = 'http://127.0.0.1:8002'
 
 
 class SettingsForm(IndicoForm):
     api_url = StringField(
         _('CatScan Internal API URL'),
         [DataRequired()],
-        description=_('Internal HTTP URL to the CatScan backend service (e.g. http://127.0.0.1:8001)'),
+        description=_('Internal HTTP URL to the CatScan backend service (e.g. http://127.0.0.1:8002).'),
     )
     auto_scan = BooleanField(
         _('Auto-scan on manuscript upload'),
         default=True,
         description=_('Automatically trigger CatScan review whenever an author submits or updates a paper manuscript.'),
     )
+    initialize_integration = BooleanField(
+        _('Initialize CatScan integration on save'),
+        default=False,
+        description=_(
+            'Create or reuse the CatScan Bot user in Indico, issue API tokens, and bind the CatScan backend once.'
+        ),
+    )
     token = IndicoPasswordField(
         _('CatScan Internal API Token'),
         toggle=True,
-        description=_('Bearer token matching CATSCAN_INTERNAL_TOKEN on the CatScan backend.'),
+        description=_(
+            'Bearer token shared with the CatScan backend. Populated automatically when initializing integration.'
+        ),
     )
 
 
@@ -47,8 +61,9 @@ class CatScanPlugin(IndicoPlugin):
     configurable = True
     settings_form = SettingsForm
     default_settings = {
-        'api_url': 'http://127.0.0.1:8000',
+        'api_url': DEFAULT_CATSCAN_API_URL,
         'auto_scan': True,
+        'initialize_integration': False,
         'token': '',
     }
 
@@ -58,9 +73,41 @@ class CatScanPlugin(IndicoPlugin):
         self.connect(signals.core.import_tasks, self._import_tasks)
         # Connect to transaction commit signal
         self.connect(signals.core.after_commit, self._after_commit)
+        # Handle one-click CatScan backend initialization in plugin settings
+        self.connect(signals.core.form_validated, self._on_form_validated)
         # Listen for new revision insertions
         sa_event.listen(EditingRevision, 'after_insert', self._on_revision_insert)
         logger.info('[CatScan Plugin] Plugin initialized and listeners attached.')
+
+    def _on_form_validated(self, sender, **kwargs):
+        if not isinstance(sender, SettingsForm):
+            return None
+
+        api_url = (sender.api_url.data or '').strip().rstrip('/')
+        parsed_api = urlparse(api_url)
+        if parsed_api.scheme not in ('http', 'https') or not parsed_api.netloc:
+            sender.api_url.errors.append(_('CatScan Internal API URL must be a valid http(s) URL.'))
+            return False
+        sender.api_url.data = api_url
+
+        if sender.initialize_integration.data:
+            try:
+                internal_token = initialize_catscan_integration(api_url)
+            except CatScanSetupError as exc:
+                sender.initialize_integration.errors.append(str(exc))
+                return False
+
+            sender.token.data = internal_token
+            sender.initialize_integration.data = False
+            flash(_('CatScan integration initialized successfully.'), 'success')
+            return True
+
+        # Preserve an already-configured token when saving unrelated options such as auto_scan.
+        if not sender.token.data:
+            existing_token = self.settings.get('token') or ''
+            if existing_token:
+                sender.token.data = existing_token
+        return True
 
     def _import_tasks(self, sender, **kwargs):
         import indico_catscan.tasks  # noqa: F401
@@ -111,7 +158,7 @@ class CatScanPlugin(IndicoPlugin):
             return
 
         g._catscan_pending_scans = set()
-        api_url = self.settings.get('api_url') or 'http://127.0.0.1:8000'
+        api_url = self.settings.get('api_url') or DEFAULT_CATSCAN_API_URL
         token = self.settings.get('token') or ''
 
         for event_id, contrib_id in pending:

@@ -4,7 +4,7 @@ from fastapi.responses import JSONResponse
 
 from .api.scan import router as scan_router
 from .api.reports import router as reports_router
-from .api.indico import router as indico_router
+from .api.indico import router as indico_router, setup_router as indico_setup_router
 from .errors import CatScanError, TemplateMismatchError
 from .settings import get_settings
 
@@ -39,6 +39,7 @@ def create_app() -> FastAPI:
 
     application.include_router(scan_router)
     application.include_router(reports_router)
+    application.include_router(indico_setup_router)
     application.include_router(indico_router)
 
     @application.get("/api/health")

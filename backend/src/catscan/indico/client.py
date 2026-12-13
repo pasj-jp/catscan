@@ -1,10 +1,10 @@
 import logging
 from typing import Any, Dict, List, Optional
-from urllib.parse import urlparse
 import httpx
 
+from ..errors import CatScanError, IndicoAPIError
 from ..settings import get_settings
-from ..errors import IndicoAPIError
+from .integration import require_integration_config
 
 logger = logging.getLogger("catscan.indico.client")
 
@@ -19,8 +19,19 @@ class IndicoClient:
         timeout: Optional[float] = None,
     ):
         settings = get_settings()
-        self.base_url = (base_url or settings.indico_base_url).rstrip("/")
-        self.api_token = api_token if api_token is not None else settings.indico_api_token
+        if base_url is None or api_token is None:
+            integration = require_integration_config()
+            resolved_base_url = (base_url or integration.indico_base_url).rstrip("/")
+            resolved_api_token = api_token if api_token is not None else integration.indico_api_token
+        else:
+            resolved_base_url = base_url.rstrip("/")
+            resolved_api_token = api_token
+
+        if not resolved_base_url or not resolved_api_token:
+            raise CatScanError("Indico client requires a configured base URL and API token.", status_code=503)
+
+        self.base_url = resolved_base_url
+        self.api_token = resolved_api_token
         self.timeout = timeout if timeout is not None else settings.indico_timeout
         self._client = httpx.Client(
             base_url=self.base_url,
@@ -31,16 +42,6 @@ class IndicoClient:
             timeout=self.timeout,
             follow_redirects=True,
         )
-
-    def _get_headers(self) -> Dict[str, str]:
-        headers = {
-            "Authorization": f"Bearer {self.api_token}",
-            "Accept": "application/json",
-        }
-        parsed = urlparse(self.base_url)
-        if parsed.netloc:
-            headers["Host"] = parsed.netloc
-        return headers
 
     def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         try:
