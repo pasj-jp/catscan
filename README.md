@@ -24,9 +24,10 @@ cd frontend && npm ci && cd ..
 Python 3.12+ is supported by the backend configuration. Vite's development proxy
 forwards `/api` requests to the backend configured in the `Procfile`.
 
-For Indico integration routes (`/api/indico/*`), configure `CATSCAN_INTERNAL_TOKEN`
-on the backend and set the same token in the Indico CatScan plugin settings
-(or set `CATSCAN_REQUIRE_INDICO_AUTH=false` for local testing only).
+For Indico integration routes (`/api/indico/*`), initialize the connection once
+from the Indico CatScan plugin admin settings (which registers credentials via
+`POST /api/indico/setup` into `CATSCAN_INTEGRATION_FILE`, defaulting to
+`data/indico-integration.json` alongside `REPORTS_DIR`).
 
 ## Run the application
 

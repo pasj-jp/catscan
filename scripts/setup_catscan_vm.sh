@@ -5,19 +5,16 @@ set -e
 # CatScan Deployment Script for Linux / AlmaLinux / RHEL
 # ==============================================================================
 # Configurable Environment Variables:
-#   INDICO_BASE_URL   : Base URL of Indico server (default: http://127.0.0.1)
-#   INDICO_API_TOKEN  : Indico API bearer token (default: empty / must be configured)
-#   CATSCAN_BASE_URL  : Public Web URL for CatScan frontend (default: http://localhost:3000)
-#   REPORTS_DIR       : Directory for validation reports (default: /opt/catscan/data/reports)
-#   DEPLOY_ARCHIVE    : Path to deployment tarball (default: /tmp/catscan_deploy.tar.gz)
+#   CATSCAN_BASE_URL          : Public Web URL for CatScan frontend (default: http://localhost:3000)
+#   REPORTS_DIR               : Directory for validation reports (default: /opt/catscan/data/reports)
+#   CATSCAN_INTEGRATION_FILE  : Path for Indico integration credentials (default: /opt/catscan/data/indico-integration.json)
+#   DEPLOY_ARCHIVE            : Path to deployment tarball (default: /tmp/catscan_deploy.tar.gz)
 # ==============================================================================
 
-INDICO_BASE_URL="${INDICO_BASE_URL:-https://127.0.0.1}"
-INDICO_API_TOKEN="${INDICO_API_TOKEN:-}"
 CATSCAN_BASE_URL="${CATSCAN_BASE_URL:-http://localhost:3000}"
-CATSCAN_INTERNAL_TOKEN="${CATSCAN_INTERNAL_TOKEN:-}"
-CATSCAN_API_PORT="${CATSCAN_API_PORT:-8001}"
+CATSCAN_API_PORT="${CATSCAN_API_PORT:-8002}"
 REPORTS_DIR="${REPORTS_DIR:-/opt/catscan/data/reports}"
+CATSCAN_INTEGRATION_FILE="${CATSCAN_INTEGRATION_FILE:-/opt/catscan/data/indico-integration.json}"
 DEPLOY_ARCHIVE="${DEPLOY_ARCHIVE:-/tmp/catscan_deploy.tar.gz}"
 
 echo "=== 1. Creating catscan user & directories ==="
@@ -51,11 +48,9 @@ sudo -u catscan /opt/catscan/.venv/bin/pip install /opt/catscan/backend
 
 echo "=== 3. Writing environment file & systemd service for CatScan ==="
 cat << EOF > /opt/catscan/etc/catscan.env
-INDICO_BASE_URL=${INDICO_BASE_URL}
-INDICO_API_TOKEN=${INDICO_API_TOKEN}
 CATSCAN_BASE_URL=${CATSCAN_BASE_URL}
-CATSCAN_INTERNAL_TOKEN=${CATSCAN_INTERNAL_TOKEN}
 REPORTS_DIR=${REPORTS_DIR}
+CATSCAN_INTEGRATION_FILE=${CATSCAN_INTEGRATION_FILE}
 EOF
 chown catscan:catscan /opt/catscan/etc/catscan.env
 chmod 600 /opt/catscan/etc/catscan.env
@@ -63,8 +58,7 @@ chmod 600 /opt/catscan/etc/catscan.env
 cat << EOF > /etc/systemd/system/catscan.service
 [Unit]
 Description=CatScan Paper Validation Backend Service
-After=network.target indico-uwsgi.service
-Wants=indico-uwsgi.service
+After=network.target
 
 [Service]
 Type=simple
