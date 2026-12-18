@@ -52,8 +52,14 @@ jobs:
 
       - name: Build frontend static assets
         working-directory: frontend
+        env:
+          VERSION: ${{ steps.version.outputs.tag }}
         run: |
           npm ci
+          APP_VERSION="${VERSION#v}"
+          if [ -n "${APP_VERSION}" ]; then
+            npm version "${APP_VERSION}" --no-git-tag-version --allow-same-version
+          fi
           npm run build
 
       - name: Package release archive and plugin wheel
@@ -64,6 +70,10 @@ jobs:
           mkdir -p "${STAGE_DIR}/backend" "${STAGE_DIR}/frontend"
 
           cp backend/pyproject.toml backend/README.md "${STAGE_DIR}/backend/"
+          APP_VERSION="${VERSION#v}"
+          if [ -n "${APP_VERSION}" ]; then
+            python -c 'import re, sys; from pathlib import Path; p = Path(sys.argv[1]); updated, count = re.subn(r"(?m)^version\s*=\s*\"[^\"]*\"", f"version = \"{sys.argv[2]}\"", p.read_text(encoding="utf-8"), count=1); assert count == 1; p.write_text(updated, encoding="utf-8")' "${STAGE_DIR}/backend/pyproject.toml" "${APP_VERSION}"
+          fi
           cp -r backend/src "${STAGE_DIR}/backend/"
           cp -r frontend/dist "${STAGE_DIR}/frontend/"
           printf "%s\n" "${VERSION}" > "${STAGE_DIR}/VERSION"

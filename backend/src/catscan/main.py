@@ -1,3 +1,6 @@
+from importlib.metadata import PackageNotFoundError, version as pkg_version
+from pathlib import Path
+
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -9,14 +12,34 @@ from .errors import CatScanError, TemplateMismatchError
 from .settings import get_settings
 
 
+def _resolve_app_version() -> str:
+    """Resolve backend version from release VERSION file or installed package metadata."""
+    candidates = [Path.cwd() / "VERSION"]
+    parents = Path(__file__).resolve().parents
+    if len(parents) > 3:
+        candidates.append(parents[3] / "VERSION")
+
+    for version_file in candidates:
+        if version_file.is_file():
+            raw = version_file.read_text(encoding="utf-8").strip()
+            if raw:
+                return raw.lstrip("v")
+
+    try:
+        return pkg_version("catscan")
+    except PackageNotFoundError:
+        return "0.1.0"
+
+
 def create_app() -> FastAPI:
     settings = get_settings()
     settings.reports_dir.mkdir(parents=True, exist_ok=True)
+    app_version = _resolve_app_version()
 
     application = FastAPI(
         title="CatScan Backend API",
         description="Automated paper formatting validation service for PASJ & JACoW conferences.",
-        version="1.0.0",
+        version=app_version,
     )
 
     application.add_middleware(
@@ -44,7 +67,7 @@ def create_app() -> FastAPI:
 
     @application.get("/api/health")
     def health_check():
-        return {"status": "ok", "service": "catscan-backend"}
+        return {"status": "ok", "service": "catscan-backend", "version": app_version}
 
     return application
 

@@ -34,6 +34,7 @@ def test_api_scan_word_upload(client):
     res = client.get("/api/health")
     assert res.status_code == 200
     assert res.json()["status"] == "ok"
+    assert res.json()["version"]
 
     # Direct file upload scan
     with open(SAMPLE_DOC, "rb") as f:
@@ -69,3 +70,11 @@ def test_api_scan_word_upload_pasj(client):
     assert data["template_name"] == "PASJ 和文原稿"
     assert "scores" in data
     assert "report_id" in data
+
+
+def test_resolve_app_version_prefers_version_file(tmp_path, monkeypatch):
+    from catscan.main import _resolve_app_version
+
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "VERSION").write_text("v0.4.0\n", encoding="utf-8")
+    assert _resolve_app_version() == "0.4.0"
