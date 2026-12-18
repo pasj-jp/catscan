@@ -18,6 +18,9 @@ def _install_indico_stubs():
         after_commit=object(),
         form_validated=object(),
     )
+    indico_signals.event = SimpleNamespace(
+        get_feature_definitions=object(),
+    )
 
     indico_config_mod = types.ModuleType("indico.core.config")
     indico_config_mod.config = SimpleNamespace(BASE_URL="https://indico.pasj.jp")
@@ -125,6 +128,34 @@ def _install_indico_stubs():
         replacement = 9
         changes_acceptance = 5
 
+    class _EventType(Enum):
+        conference = 1
+        meeting = 2
+        lecture = 3
+
+    class _FakeEventFeature:
+        name = None
+        plugin = None
+        friendly_name = None
+        description = None
+        requires = frozenset()
+
+        @classmethod
+        def is_default_for_event(cls, event):
+            return False
+
+        @classmethod
+        def is_allowed_for_event(cls, event):
+            return True
+
+    indico_events_models = types.ModuleType("indico.modules.events.models")
+    indico_events_models_events = types.ModuleType("indico.modules.events.models.events")
+    indico_events_models_events.EventType = _EventType
+
+    indico_events_features = types.ModuleType("indico.modules.events.features")
+    indico_events_features_base = types.ModuleType("indico.modules.events.features.base")
+    indico_events_features_base.EventFeature = _FakeEventFeature
+
     indico_editable = types.ModuleType("indico.modules.events.editing.models.editable")
     indico_editable.EditableType = _EditableType
 
@@ -170,6 +201,10 @@ def _install_indico_stubs():
         "indico.modules.users": indico_users_mod,
         "indico.modules.users.operations": indico_users_ops,
         "indico.modules.events": types.ModuleType("indico.modules.events"),
+        "indico.modules.events.models": indico_events_models,
+        "indico.modules.events.models.events": indico_events_models_events,
+        "indico.modules.events.features": indico_events_features,
+        "indico.modules.events.features.base": indico_events_features_base,
         "indico.modules.events.editing": types.ModuleType("indico.modules.events.editing"),
         "indico.modules.events.editing.models": types.ModuleType("indico.modules.events.editing.models"),
         "indico.modules.events.editing.models.editable": indico_editable,
@@ -265,10 +300,14 @@ def test_revision_insert_queues_only_paper_submissions(plugin_modules):
     plugin.settings = {"auto_scan": True, "api_url": "http://127.0.0.1:8001", "token": "tok"}
 
     # Non-paper editable should be ignored
+    enabled_event = SimpleNamespace(has_feature=lambda name: name == "catscan")
     poster_target = SimpleNamespace(
         id=1,
         type=RevisionType.new,
-        editable=SimpleNamespace(type=EditableType.poster, contribution=SimpleNamespace(event_id=1, id=2)),
+        editable=SimpleNamespace(
+            type=EditableType.poster,
+            contribution=SimpleNamespace(event_id=1, id=2, event=enabled_event),
+        ),
     )
     plugin._on_revision_insert(None, None, poster_target)
     assert not hasattr(flask_g, "_catscan_pending_scans")
@@ -277,19 +316,52 @@ def test_revision_insert_queues_only_paper_submissions(plugin_modules):
     comment_rev = SimpleNamespace(
         id=2,
         type=RevisionType.changes_acceptance,
-        editable=SimpleNamespace(type=EditableType.paper, contribution=SimpleNamespace(event_id=1, id=2)),
+        editable=SimpleNamespace(
+            type=EditableType.paper,
+            contribution=SimpleNamespace(event_id=1, id=2, event=enabled_event),
+        ),
     )
     plugin._on_revision_insert(None, None, comment_rev)
     assert not hasattr(flask_g, "_catscan_pending_scans")
 
-    # Valid paper submission should be queued
-    valid_rev = SimpleNamespace(
+    # Event without catscan feature enabled should be ignored
+    disabled_event = SimpleNamespace(has_feature=lambda name: False)
+    disabled_rev = SimpleNamespace(
         id=3,
+        type=RevisionType.new,
+        editable=SimpleNamespace(
+            type=EditableType.paper,
+            contribution=SimpleNamespace(event_id=7, id=41, event=disabled_event),
+        ),
+    )
+    plugin._on_revision_insert(None, None, disabled_rev)
+    assert not hasattr(flask_g, "_catscan_pending_scans")
+
+    # Valid paper submission on catscan-enabled event should be queued
+    valid_rev = SimpleNamespace(
+        id=4,
         type=RevisionType.ready_for_review,
-        editable=SimpleNamespace(type=EditableType.paper, contribution=SimpleNamespace(event_id=7, id=42)),
+        editable=SimpleNamespace(
+            type=EditableType.paper,
+            contribution=SimpleNamespace(event_id=7, id=42, event=enabled_event),
+        ),
     )
     plugin._on_revision_insert(None, None, valid_rev)
     assert flask_g._catscan_pending_scans == {(7, 42)}
+
+
+def test_catscan_event_feature_definition(plugin_modules):
+    plugin_mod, _, _, stubs = plugin_modules
+    EventType = stubs["indico.modules.events.models.events"].EventType
+
+    plugin = plugin_mod.CatScanPlugin()
+    feature = plugin._get_feature_definitions(None)
+    assert feature is plugin_mod.CatScanFeature
+    assert feature.name == "catscan"
+    assert feature.requires == {"editing"}
+    assert feature.is_default_for_event(SimpleNamespace(type_=EventType.conference)) is False
+    assert feature.is_allowed_for_event(SimpleNamespace(type_=EventType.conference)) is True
+    assert feature.is_allowed_for_event(SimpleNamespace(type_=EventType.meeting)) is False
 
 
 def _make_settings_form(plugin_mod, api_url="http://127.0.0.1:8002/", auto_scan=True, initialize=False, token=""):

@@ -1,6 +1,6 @@
 [project]
 name = "indico-plugin-catscan"
-version = "3.3.0"
+version = "3.3.1"
 description = "Indico plugin for CatScan automated paper format validation"
 readme = "README.md"
 license = { text = "MIT" }

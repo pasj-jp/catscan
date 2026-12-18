@@ -10,6 +10,8 @@ from indico.core import signals
 from indico.core.plugins import IndicoPlugin
 from indico.modules.events.editing.models.editable import EditableType
 from indico.modules.events.editing.models.revisions import EditingRevision, RevisionType
+from indico.modules.events.features.base import EventFeature
+from indico.modules.events.models.events import EventType
 from indico.web.forms.base import IndicoForm
 from indico.web.forms.fields import IndicoPasswordField
 from wtforms.fields import BooleanField, StringField
@@ -50,6 +52,17 @@ class SettingsForm(IndicoForm):
     )
 
 
+class CatScanFeature(EventFeature):
+    name = 'catscan'
+    friendly_name = _('CatScan Automated Paper Review')
+    description = _('Automatically validate submitted Word/LaTeX papers using CatScan.')
+    requires = {'editing'}
+
+    @classmethod
+    def is_allowed_for_event(cls, event):
+        return event.type_ == EventType.conference
+
+
 class CatScanPlugin(IndicoPlugin):
     """CatScan Automated Paper Review Plugin
 
@@ -73,11 +86,16 @@ class CatScanPlugin(IndicoPlugin):
         self.connect(signals.core.import_tasks, self._import_tasks)
         # Connect to transaction commit signal
         self.connect(signals.core.after_commit, self._after_commit)
+        # Register per-event feature toggle in event Settings -> Features
+        self.connect(signals.event.get_feature_definitions, self._get_feature_definitions)
         # Handle one-click CatScan backend initialization in plugin settings
         self.connect(signals.core.form_validated, self._on_form_validated)
         # Listen for new revision insertions
         sa_event.listen(EditingRevision, 'after_insert', self._on_revision_insert)
         logger.info('[CatScan Plugin] Plugin initialized and listeners attached.')
+
+    def _get_feature_definitions(self, sender, **kwargs):
+        return CatScanFeature
 
     def _on_form_validated(self, sender, **kwargs):
         if not isinstance(sender, SettingsForm):
@@ -133,6 +151,10 @@ class CatScanPlugin(IndicoPlugin):
 
             contrib = editable.contribution
             if not contrib:
+                return
+
+            event = contrib.event
+            if not event or not event.has_feature('catscan'):
                 return
 
             event_id = contrib.event_id

@@ -47,3 +47,8 @@ In Indico:
    - **Auto-scan on manuscript upload**: Checkbox (default: `True`).
    - **Initialize CatScan integration on save**: Check this once on initial setup to create the `catscan-bot` user and tokens in Indico and bind the CatScan backend automatically.
    - **CatScan Internal API Token**: Populated automatically when initializing integration.
+
+Per-event enablement:
+1. Open an event's **Management** -> **Settings** -> **Features**.
+2. Enable **Editing** (if not already enabled) and turn on **CatScan Automated Paper Review**.
+   Auto-scan only triggers for conferences with this feature enabled.
